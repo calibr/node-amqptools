@@ -2,6 +2,7 @@ import { channelManager } from './ChannelManager'
 import { Channel } from "amqplib/callback_api"
 import {Options} from "amqplib";
 import { AMQPEventEmitter } from './EventEmitter'
+import { durableQueueOptions } from './queueOptions'
 const EXCHANGE_PREFIX = "nimbus:event:";
 const EXCHANGE_ALL_EVENTS = "nimbus:events";
 const EXCHANGE_EVENTS_BY_USER = "nimbus:eventsByUser";
@@ -11,17 +12,6 @@ const QUEUE_OPTIONS =  {
   durable: false,
   autoDelete: true,
   exclusive: true
-};
-const PERSISTENT_QUEUE_OPTIONS = {
-  durable: true,
-  autoDelete: false,
-  exclusive: false,
-  // quorum queue has to be durable, so we set this type only for persistant queues
-  ...(process.env.AMQPTOOLS_USE_CLASSIC_QUEUES ? {} : {
-    arguments: {
-      'x-queue-type': 'quorum'
-    }
-  })
 };
 const QUEUE_RUNTIME_OPTIONS =  {
   durable: false,
@@ -89,7 +79,7 @@ export class EventListener {
         (this.topic ? ':' + this.topic : '');
       this.queueOptions = QUEUE_RUNTIME_OPTIONS;
       if(this.persistent) {
-        this.queueOptions = PERSISTENT_QUEUE_OPTIONS;
+        this.queueOptions = durableQueueOptions(this.queue);
       }
     }
 
