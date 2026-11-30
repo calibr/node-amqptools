@@ -1,5 +1,6 @@
 import { channelManager } from './ChannelManager'
 import { TaskManager } from "./TaskManager"
+import { durableQueueOptions } from "./queueOptions"
 import { Channel } from "amqplib/callback_api"
 
 import uuid = require("node-uuid")
@@ -9,15 +10,6 @@ const EXCHANGE_PREFIX = "nimbus:jobs:";
 const EXCHANGE_OPTIONS = {durable: true, autoDelete: false};
 
 const JOB_QUEUE_PREFIX = "nimbus:jobs:queue:";
-const JOB_QUEUE_OPTIONS = {
-  durable: true,
-  autoDelete: false,
-  ...(process.env.AMQPTOOLS_USE_CLASSIC_QUEUES ? {} : {
-    arguments: {
-      'x-queue-type': 'quorum'
-    }
-  })
-};
 
 const debug = util.debuglog("amqptools");
 
@@ -135,9 +127,10 @@ export class Task {
   }
 
   private assertQueue() {
+    const queueOptions = durableQueueOptions(this.queueName)
     const cacheKey = JSON.stringify({
       name: this.queueName,
-      options: JOB_QUEUE_OPTIONS
+      options: queueOptions
     })
     return channelManager.getChannel().then((channel) => {
       if (ASSERTED_QUEUES_CACHE[cacheKey]) {
@@ -145,7 +138,7 @@ export class Task {
       }
       return new Promise<Channel>((resolve, reject) => {
         debug('Task', this.uuid, 'asserting queue', this.queueName)
-        channel.assertQueue(this.queueName, JOB_QUEUE_OPTIONS, (err) => {
+        channel.assertQueue(this.queueName, queueOptions, (err) => {
           if (err) return reject(err);
           ASSERTED_QUEUES_CACHE[cacheKey] = true
           resolve(channel);

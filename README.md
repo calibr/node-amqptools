@@ -49,3 +49,12 @@ caller -> erpc:<exchange> (topic) -> processor
 response:
 processor -> replyTo -> caller
 ```
+
+## Queue types
+
+Named durable queues (task queues and persistent event listener queues) are declared as quorum queues. RabbitMQ rejects the declare (406 PRECONDITION_FAILED) when the queue exists with a different type.
+
+- `AMQPTOOLS_USE_CLASSIC_QUEUES=1` - all queues are declared as classic queues.
+- `AMQPTOOLS_CLASSIC_QUEUES_REGEXP` - only the queues with a full name that matches this regular expression are declared as classic queues. Use it when a service with quorum queues creates tasks for a service that still has classic queues.
+
+The full queue name is `nimbus:jobs:queue:<taskType>` for tasks and `nimbus:listener:<runtime>:<exchange>:<topic>` for event listeners. Example: `AMQPTOOLS_CLASSIC_QUEUES_REGEXP=^nimbus:jobs:queue:notes:`
