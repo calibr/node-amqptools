@@ -1,6 +1,6 @@
 import { channelManager } from './ChannelManager'
 import { TaskManager } from "./TaskManager"
-import { durableQueueOptions } from "./queueOptions"
+import { durableQueueOptions, assertQueueKeepExistingType } from "./queueOptions"
 import { Channel } from "amqplib/callback_api"
 
 import uuid = require("node-uuid")
@@ -136,13 +136,10 @@ export class Task {
       if (ASSERTED_QUEUES_CACHE[cacheKey]) {
         return channel
       }
-      return new Promise<Channel>((resolve, reject) => {
-        debug('Task', this.uuid, 'asserting queue', this.queueName)
-        channel.assertQueue(this.queueName, queueOptions, (err) => {
-          if (err) return reject(err);
-          ASSERTED_QUEUES_CACHE[cacheKey] = true
-          resolve(channel);
-        })
+      debug('Task', this.uuid, 'asserting queue', this.queueName)
+      return assertQueueKeepExistingType(channel, this.queueName, queueOptions).then(() => {
+        ASSERTED_QUEUES_CACHE[cacheKey] = true
+        return channel
       })
     })
   }

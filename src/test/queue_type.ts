@@ -79,4 +79,46 @@ describe('queue type for event listeners/tasks', () => {
       done();
     }).catch(done);
   })
+  // a queue made as classic by an older amqptools must not crash the consumer (NIM-48909)
+  it('uses an existing classic queue when quorum is requested and keeps the channel open', function (done) {
+    this.timeout(10000);
+    const task = amqpTools.tasks.createTask('test-classic-exists', { title: 'noop', data: {} });
+    const sharedChannel = () => channelManager.channel;
+    channelManager.getChannel().then((channel) => new Promise<void>((resolve, reject) => {
+      // classic queue: no x-queue-type argument
+      channel.assertQueue(task.queueName, { durable: true, autoDelete: false, exclusive: false }, (err) => err ? reject(err) : resolve());
+    })).then(() => {
+      const channelBefore = sharedChannel();
+      return task.processTask(() => { }).then(() => {
+        // the shared channel was not closed by a 406
+        (sharedChannel() === channelBefore).should.equal(true);
+        task.cancel();
+        // a second consumer of the same queue also works
+        const listener: any = new EventListener(
+          { runtime: 'test', exchange: 'test', topic: 'classic', persistent: true },
+          new amqpTools.events('test')
+        );
+        listener.queueName = task.queueName;
+        return listener.assertQueue().then(() => { (sharedChannel() === channelBefore).should.equal(true); });
+      });
+    }).then(() => deleteQueue(task.queueName)).then(() => done()).catch(done);
+  });
+  it('uses an existing quorum queue when classic is requested and keeps the channel open', function (done) {
+    this.timeout(10000);
+    const task = amqpTools.tasks.createTask('test-quorum-exists', { title: 'noop', data: {} });
+    const sharedChannel = () => channelManager.channel;
+    channelManager.getChannel().then((channel) => new Promise<void>((resolve, reject) => {
+      channel.assertQueue(task.queueName, { durable: true, autoDelete: false, exclusive: false, arguments: { 'x-queue-type': 'quorum' } }, (err) => err ? reject(err) : resolve());
+    })).then(() => {
+      const channelBefore = sharedChannel();
+      process.env.AMQPTOOLS_USE_CLASSIC_QUEUES = '1';
+      return task.processTask(() => { }).then(() => {
+        (sharedChannel() === channelBefore).should.equal(true);
+        task.cancel();
+      });
+    }).then(
+      () => { delete process.env.AMQPTOOLS_USE_CLASSIC_QUEUES; return deleteQueue(task.queueName); },
+      (err) => { delete process.env.AMQPTOOLS_USE_CLASSIC_QUEUES; throw err; }
+    ).then(() => done()).catch(done);
+  });
 });

@@ -2,7 +2,7 @@ import { channelManager } from './ChannelManager'
 import { Channel } from "amqplib/callback_api"
 import {Options} from "amqplib";
 import { AMQPEventEmitter } from './EventEmitter'
-import { durableQueueOptions } from './queueOptions'
+import { durableQueueOptions, assertQueueKeepExistingType } from './queueOptions'
 const EXCHANGE_PREFIX = "nimbus:event:";
 const EXCHANGE_ALL_EVENTS = "nimbus:events";
 const EXCHANGE_EVENTS_BY_USER = "nimbus:eventsByUser";
@@ -140,12 +140,9 @@ export class EventListener {
 
   private assertQueue() {
     return channelManager.getChannel().then((channel) => {
-      return new Promise((resolve, reject) => {
-        channel.assertQueue(this.queueName, this.queueOptions, (err, ok) => {
-          if (err) return reject(err);
-          this.queueName = ok.queue;
-          resolve(channel);
-        });
+      return assertQueueKeepExistingType(channel, this.queueName, this.queueOptions).then((ok) => {
+        this.queueName = ok.queue;
+        return channel;
       })
     })
   }
