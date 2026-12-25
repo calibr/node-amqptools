@@ -25,6 +25,7 @@ export class ChannelManager extends EventEmitter {
 
   private connectCallbacks: ((err: Error, channel: Channel) => void)[] = [];
   private connectInProgress: boolean;
+  private reconnecting = false;
 
   constructor() {
     super();
@@ -41,17 +42,25 @@ export class ChannelManager extends EventEmitter {
     this.channel = null;
     this.connection = null;
     this.channelPromise = null;
+    if (this.reconnecting) {
+      // a new connection closed before its channel was ready, the running loop does the next attempt
+      return;
+    }
+    this.reconnecting = true;
     var reconnections = -1;
     var tryReconnect = () => {
       debug_connect("Reconnection attempt %d of %d...", reconnections, this.maxReconnectionAttempts);
-      this.connect((err) => {
+      this.openConnection((err) => {
         reconnections++;
         if (!err) {
+          this.reconnecting = false;
           this.emit("reconnect");
           return debug_connect("Connection has been restored");
         }
         if (reconnections >= this.maxReconnectionAttempts) {
           debug_connect("Reconnections max attempts reached %d", this.maxReconnectionAttempts);
+          this.reconnecting = false;
+          this.answerConnectCallbacks(err, null);
           throw new Error("Fail to establish a connection with rabbitmq");
         }
         var timeout = this.randomReconnectionInterval ? Math.floor(Math.random()*(10-1)) + 1 : 1;
@@ -69,12 +78,29 @@ export class ChannelManager extends EventEmitter {
     }
 
     this.connectCallbacks.push(cb);
-    if (this.connectInProgress) return;
+    // while the reconnect loop runs, callers wait for its result: a short broker outage delays them, it does not fail them
+    if (this.connectInProgress || this.reconnecting) return;
+    this.openConnection();
+  }
+
+  private openConnection(onAttemptEnd?: (err: Error) => void) {
     this.connectInProgress = true;
+    const respond = (err, channel) => {
+      this.connectInProgress = false;
+      if (err) {
+        debug_connect("Fail to connect...", err);
+      }
+      else {
+        debug_connect("Connected");
+      }
+      if (onAttemptEnd) onAttemptEnd(err);
+      if (err && this.reconnecting) return;
+      this.answerConnectCallbacks(err, channel);
+    };
 
     amqpConnect(this.connectionURI, (err, connection) => {
       if (err) {
-        return this.connectRespond(err, null);
+        return respond(err, null);
       }
       this.connection = connection;
       this.connection.on("close", this.onConnectionClose);
@@ -84,7 +110,7 @@ export class ChannelManager extends EventEmitter {
       });
       this.connection.createChannel((err, channel) => {
         if (err) {
-          return this.connectRespond(err, null);
+          return respond(err, null);
         }
         this.channel = channel;
 
@@ -93,24 +119,18 @@ export class ChannelManager extends EventEmitter {
           this.reconnect()
         });
 
-        this.connectRespond(null, this.channel)
+        respond(null, this.channel)
       });
     });
   }
 
-  connectRespond(err, channel) {
-    this.connectInProgress = false;
-    if (err) {
-      debug_connect("Fail to connect...", err);
-    }
-    else {
-      debug_connect("Connected");
-    }
-    this.connectCallbacks.forEach((extraCb) => {
+  private answerConnectCallbacks(err, channel) {
+    const callbacks = this.connectCallbacks;
+    this.connectCallbacks = [];
+    callbacks.forEach((extraCb) => {
       if (!extraCb) return;
       extraCb(err, channel);
     });
-    this.connectCallbacks = [];
   }
 
   getChannel(): Promise<Channel> {

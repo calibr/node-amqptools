@@ -101,6 +101,11 @@ export class Task {
         );
       });
 
+    // see Event.sendBuffer: callers often drop the promise, the ones that await it still get the error
+    promise.catch((err) => {
+      console.error("amqptools: failed to submit task %s %s", this.type, this.uuid, err);
+    });
+
     return promise;
   }
 

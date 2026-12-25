@@ -159,13 +159,19 @@ export class EventListener {
     })
   }
 
-  private ack(msg) {
-    return channelManager.getChannel().then((channel) => {
+  private ack(msg, channel: Channel) {
+    return channelManager.getChannel().then((currentChannel) => {
+      // a delivery tag is valid only on the channel that delivered the message, the broker closes any other channel;
+      // after a reconnect the broker delivers the message again
+      if (currentChannel !== channel) {
+        debug("Skip ack on queue %s, the message came from a closed channel", this.queueName);
+        return;
+      }
       channel.ack(msg);
     });
   }
 
-  private onMessageReceived = (msg) => {
+  private onMessageReceived = (msg, channel: Channel) => {
     // the broker delivers a null "message" as a consumer cancellation notification
     // (e.g. the queue was deleted, or a quorum queue leader failed over) — it is not
     // an actual message, so there is nothing to parse or ack
@@ -176,11 +182,11 @@ export class EventListener {
     var message = JSON.parse(msg.content.toString());
     var extra: MessageExtra = {};
     if(this.autoAck) {
-      this.ack(msg);
+      this.ack(msg, channel);
     }
     else {
       extra.ack = () => {
-        this.ack(msg);
+        this.ack(msg, channel);
       };
     }
     if (this.listener) {
@@ -197,7 +203,7 @@ export class EventListener {
       .then(() => this.bindQueue())
       .then((channel) => {
         channel.prefetch(this.prefetchCount)
-        channel.consume(this.queueName, this.onMessageReceived, undefined, function (err, ok) {
+        channel.consume(this.queueName, (msg) => this.onMessageReceived(msg, channel), undefined, function (err, ok) {
           if(err) {
             console.error("Fail to consume on queue " + _this.queueName, err)
             throw err
