@@ -55,6 +55,7 @@ export class EventListener {
   private listener: ListenerFunc | null = null;
   private queueOptions: Options.AssertQueue;
   private consumerTag: string = '';
+  private attaching = false;
   private eventEmitter: AMQPEventEmitter;
 
   constructor(options: EventListenerConstructorOptions, eventEmitter: AMQPEventEmitter) {
@@ -88,8 +89,17 @@ export class EventListener {
   }
 
   onReconnect = () => {
+    // a consume that started during the outage waits for the new channel, a second one would attach the listener two times
+    if (this.attaching) return;
     debug("Trying to re establish consuming on event queue %s", this.queueName);
-    this.consume();
+    this.consume().catch((err) => {
+      // the connection dropped again, the next "reconnect" event attaches the listener
+      if (!channelManager.channel) {
+        console.error("amqptools: failed to attach to queue %s", this.queueName, err);
+        return;
+      }
+      throw err;
+    });
   }
 
   onFinalize = () => {
@@ -197,18 +207,27 @@ export class EventListener {
   }
 
   private consume() {
-    let _this = this;
+    this.attaching = true;
+    return this.attach().finally(() => {
+      this.attaching = false;
+    });
+  }
+
+  private attach() {
     return this.assertExchange()
       .then(() => this.assertQueue())
       .then(() => this.bindQueue())
       .then((channel) => {
         channel.prefetch(this.prefetchCount)
-        channel.consume(this.queueName, (msg) => this.onMessageReceived(msg, channel), undefined, function (err, ok) {
-          if(err) {
-            console.error("Fail to consume on queue " + _this.queueName, err)
-            throw err
-          }
-          _this.consumerTag = ok.consumerTag;
+        return new Promise<void>((resolve, reject) => {
+          channel.consume(this.queueName, (msg) => this.onMessageReceived(msg, channel), undefined, (err, ok) => {
+            if(err) {
+              console.error("Fail to consume on queue " + this.queueName, err)
+              return reject(err)
+            }
+            this.consumerTag = ok.consumerTag;
+            resolve();
+          });
         });
       });
   }

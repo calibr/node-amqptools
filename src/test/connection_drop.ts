@@ -50,7 +50,12 @@ describe("Connection drop", () => {
 
   after(async () => {
     const channel = await channelManager.getChannel();
-    for (const queue of ["nimbus:listener:connection-drop:drop:slow", "nimbus:jobs:queue:drop-task"]) {
+    for (const queue of [
+      "nimbus:listener:connection-drop:drop:slow",
+      "nimbus:jobs:queue:drop-task",
+      "nimbus:jobs:queue:drop-slow-task",
+      "nimbus:jobs:queue:drop-late-task",
+    ]) {
       await new Promise((resolve) => channel.deleteQueue(queue, {}, resolve));
     }
     channelManager.randomReconnectionInterval = randomReconnectionInterval;
@@ -66,6 +71,12 @@ describe("Connection drop", () => {
     const closed = new Promise((resolve) => channelManager.connection.once("close", resolve));
     await closeProxy();
     await closed;
+  }
+
+  function countConsumers(queue: string) {
+    return new Promise<number>((resolve, reject) => {
+      channelManager.channel.checkQueue(queue, (err, ok) => err ? reject(err) : resolve(ok.consumerCount));
+    });
   }
 
   it("should send events and tasks published during the drop after the reconnect", async () => {
@@ -112,6 +123,62 @@ describe("Connection drop", () => {
     acks[1]();
     await wait(500);
     should(channelManager.channel).equal(channel);
+    rejections.should.eql([]);
+  });
+
+  it("should not fail when a task ends after the drop", async () => {
+    const callbacks = [];
+    await amqpTools.tasks.processTask("drop-slow-task", (task, done) => callbacks.push(done));
+    await amqpTools.tasks.createTask("drop-slow-task", { title: "task", data: {} }).submit();
+    await wait(500);
+    callbacks.length.should.equal(1);
+
+    await dropConnection();
+    callbacks[0]();
+    await openProxy();
+    await wait(2000);
+
+    const channel = channelManager.channel;
+    callbacks.length.should.equal(2);
+    callbacks[1]();
+    await wait(500);
+    should(channelManager.channel).equal(channel);
+    rejections.should.eql([]);
+  });
+
+  it("should attach a listener that starts during the drop one time", async () => {
+    await dropConnection();
+    const eventAttached = new Promise<void>((resolve, reject) => {
+      events.on("drop:late", () => {}, (err) => err ? reject(err) : resolve());
+    });
+    const taskAttached = amqpTools.tasks.processTask("drop-late-task", (task, done) => done());
+    await openProxy();
+    await Promise.all([eventAttached, taskAttached]);
+    await wait(500);
+
+    (await countConsumers("nimbus:listener:connection-drop:drop:late")).should.equal(1);
+    (await countConsumers("nimbus:jobs:queue:drop-late-task")).should.equal(1);
+
+    // the next drop must attach them again
+    await dropConnection();
+    await openProxy();
+    await wait(2000);
+    (await countConsumers("nimbus:listener:connection-drop:drop:late")).should.equal(1);
+    (await countConsumers("nimbus:jobs:queue:drop-late-task")).should.equal(1);
+    rejections.should.eql([]);
+  });
+
+  it("should attach the listeners again when the connection drops while they attach", async () => {
+    await dropConnection();
+    const reconnected = new Promise<void>((resolve) => channelManager.once("reconnect", resolve));
+    await openProxy();
+    await reconnected;
+    await dropConnection();
+    await openProxy();
+    await wait(2000);
+
+    (await countConsumers("nimbus:listener:connection-drop:drop:late")).should.equal(1);
+    (await countConsumers("nimbus:jobs:queue:drop-late-task")).should.equal(1);
     rejections.should.eql([]);
   });
 
