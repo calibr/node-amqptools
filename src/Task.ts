@@ -37,6 +37,7 @@ export class Task {
   opts: TaskConsumeOptions;
   static taskManager:TaskManager;
   private consumerTag: string
+  private attaching = false
 
   constructor(type:string, params?:TaskParams) {
     this.uuid = uuid.v4();
@@ -45,9 +46,17 @@ export class Task {
   }
 
   onReconnect = () => {
-    if(this.taskCallback) {
+    // a consume that started during the outage waits for the new channel, a second one would attach the task two times
+    if(this.taskCallback && !this.attaching) {
       debug("Trying to re establish consuming on task queue %s", this.queueName);
-      this.consume();
+      this.consume().catch((err) => {
+        // the connection dropped again, the next "reconnect" event attaches the task
+        if (!channelManager.channel) {
+          console.error("amqptools: failed to attach to queue %s", this.queueName, err);
+          return;
+        }
+        throw err;
+      });
     }
   }
 
@@ -100,6 +109,11 @@ export class Task {
           this.uuid, this.exchangeName, this.type, params
         );
       });
+
+    // see Event.sendBuffer: callers often drop the promise, the ones that await it still get the error
+    promise.catch((err) => {
+      console.error("amqptools: failed to submit task %s %s", this.type, this.uuid, err);
+    });
 
     return promise;
   }
@@ -188,6 +202,13 @@ export class Task {
   }
 
   consume() {
+    this.attaching = true;
+    return this.attach().finally(() => {
+      this.attaching = false;
+    });
+  }
+
+  private attach() {
     return channelManager.getChannel()
       .then(() => this.assertQueue())
       .then((channel) => {
@@ -215,6 +236,12 @@ export class Task {
                 Task.taskManager.onEndProcessTask(taskData, errRes)
                 if (errRes) {
                   debug("Task failed: " + errRes.message)
+                }
+                // see EventListener.ack: only the channel that delivered the task can ack it,
+                // after a reconnect the broker delivers the task again
+                if (channelManager.channel !== channel) {
+                  debug("Skip ack for queue %s, the task came from a closed channel", this.queueName)
+                  return
                 }
                 if (errRes && errRes.nack) {
                   debug("NACK task for queue" + this.queueName)

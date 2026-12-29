@@ -84,7 +84,7 @@ export class Event {
   }
 
   sendBuffer(buffer) {
-    return channelManager.getChannel()
+    const promise = channelManager.getChannel()
       .then(() => this.assertExchange())
       .then(() => this.assertExchangeForAllEvents())
       .then(() => this.bindToExchangeForAllEvents())
@@ -96,6 +96,14 @@ export class Event {
         });
         debug("Event, Published to exchange %s with route key %s: %s", this.fullExchangeName, this.routeKey, result);
       });
+
+    // many callers drop the promise, a failed publish must not stop their process with an unhandled rejection;
+    // a caller that awaits the promise still gets the error
+    promise.catch((err) => {
+      console.error("amqptools: failed to publish event %s:%s", this.exchange, this.topic, err);
+    });
+
+    return promise;
   }
 
   sendString(string:string) {
